@@ -4,7 +4,10 @@ import { parseDataRate } from "../utils";
 export function validateSUPIPrefixSameToPLMN(subscription: Subscription): { isValid: boolean; error?: string } {
     const supi = subscription.ueId;
     const plmn = subscription.plmnID;
-    const supiPrefix = supi.substring(5, 10);
+    
+    // Extract SUPI prefix with same length as PLMN (support both 5 and 6 digit PLMNs)
+    const supiPrefix = supi.substring(5, 5 + plmn.length);
+    
     if (supiPrefix !== plmn) {
         return { isValid: false, error: "SUPI Prefix must be same as PLMN" };
     }
