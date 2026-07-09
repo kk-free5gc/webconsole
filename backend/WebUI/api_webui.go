@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -157,12 +158,109 @@ func toBsonA(data interface{}) (ret bson.A) {
 	return
 }
 
+// WNC: dnnEscapePattern matches one escape sequence "_" + 2 hex digits, used by UnescapeDnn.
+var dnnEscapePattern = regexp.MustCompile(`_([0-9A-Fa-f]{2})`)
+
+// WNC: EscapeDnn encodes a DNN into a MongoDB-safe field-name key.
+// MongoDB field names may not contain '.', so both '.' and the escape character
+// '_' are percent-style encoded ('_' -> "_5F", '.' -> "_2E"). Because the escape
+// character is itself escaped, the encoding is injective and fully reversible for
+// ANY DNN (dots, underscores, or a literal escape code). This replaces the former
+// lossy strings.ReplaceAll(".", "_") which corrupted DNNs containing '_' (e.g.
+// "v2x_ip" -> "v2x.ip"). MUST stay byte-for-byte identical to udr util.EscapeDnn.
 func EscapeDnn(dnn string) string {
-	return strings.ReplaceAll(dnn, ".", "_")
+	var b strings.Builder
+	b.Grow(len(dnn))
+	for i := 0; i < len(dnn); i++ {
+		switch dnn[i] {
+		case '_':
+			b.WriteString("_5F")
+		case '.':
+			b.WriteString("_2E")
+		default:
+			b.WriteByte(dnn[i])
+		}
+	}
+	return b.String()
 }
 
+// WNC: UnescapeDnn reverses EscapeDnn in a single left-to-right pass so a decoded
+// byte can never recombine with following literal characters.
 func UnescapeDnn(dnnKey string) string {
-	return strings.ReplaceAll(dnnKey, "_", ".")
+	return dnnEscapePattern.ReplaceAllStringFunc(dnnKey, func(m string) string {
+		v, err := strconv.ParseUint(m[1:], 16, 8)
+		if err != nil {
+			return m
+		}
+		return string(rune(v))
+	})
+}
+
+// WNC: escapeDnnConfigurations returns a copy of the DnnConfigurations map with its
+// DNN keys escaped for MongoDB storage. Required so DnnConfigurations keys match what
+// UDR expects (UDR runs UnescapeDnn on read); previously only SmPolicyDnnData was escaped.
+func escapeDnnConfigurations(in map[string]models.DnnConfiguration) map[string]models.DnnConfiguration {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]models.DnnConfiguration, len(in))
+	for dnn, cfg := range in {
+		out[EscapeDnn(dnn)] = cfg
+	}
+	return out
+}
+
+// WNC: unescapeDnnConfigurations reverses escapeDnnConfigurations for data read from MongoDB.
+func unescapeDnnConfigurations(in map[string]models.DnnConfiguration) map[string]models.DnnConfiguration {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]models.DnnConfiguration, len(in))
+	for k, cfg := range in {
+		out[UnescapeDnn(k)] = cfg
+	}
+	return out
+}
+
+// WNC: mapSmPolicyDnnKeys returns a copy of SmPolicyData with every SmPolicyDnnData
+// map key transformed by fn (EscapeDnn on write, UnescapeDnn on read). Does not mutate the input.
+func mapSmPolicyDnnKeys(in models.SmPolicyData, fn func(string) string) models.SmPolicyData {
+	out := in
+	if in.SmPolicySnssaiData == nil {
+		return out
+	}
+	newSnssai := make(map[string]models.SmPolicySnssaiData, len(in.SmPolicySnssaiData))
+	for snssai, sd := range in.SmPolicySnssaiData {
+		if sd.SmPolicyDnnData != nil {
+			m := make(map[string]models.SmPolicyDnnData, len(sd.SmPolicyDnnData))
+			for dnn, v := range sd.SmPolicyDnnData {
+				m[fn(dnn)] = v
+			}
+			sd.SmPolicyDnnData = m
+		}
+		newSnssai[snssai] = sd
+	}
+	out.SmPolicySnssaiData = newSnssai
+	return out
+}
+
+// WNC: mapProfileDnnKeys returns a shallow copy of the profile with all DNN map keys
+// (DnnConfigurations and SmPolicyDnnData) transformed by fn, without mutating the input
+// (the caller echoes the original profile back to the client with real DNNs).
+func mapProfileDnnKeys(p *Profile, fn func(map[string]models.DnnConfiguration) map[string]models.DnnConfiguration,
+	polFn func(string) string,
+) Profile {
+	out := *p
+	if p.SessionManagementSubscriptionData != nil {
+		sm := make([]models.SessionManagementSubscriptionData, len(p.SessionManagementSubscriptionData))
+		for i, d := range p.SessionManagementSubscriptionData {
+			d.DnnConfigurations = fn(d.DnnConfigurations)
+			sm[i] = d
+		}
+		out.SessionManagementSubscriptionData = sm
+	}
+	out.SmPolicyData = mapSmPolicyDnnKeys(p.SmPolicyData, polFn)
+	return out
 }
 
 func setCorsHeader(c *gin.Context) {
@@ -970,6 +1068,11 @@ func GetSubscriberByID(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{})
 		return
 	}
+	// WNC: unescape DnnConfigurations keys read from MongoDB back to real DNNs
+	// (mirrors the SmPolicyDnnData unescape below).
+	for i := range smDataData {
+		smDataData[i].DnnConfigurations = unescapeDnnConfigurations(smDataData[i].DnnConfigurations)
+	}
 	var smfSelData models.SmfSelectionSubscriptionData
 	if err = json.Unmarshal(mapToByte(smfSelDataInterface), &smfSelData); err != nil {
 		logger.ProcLog.Errorf("GetSubscriberByID err: %+v", err)
@@ -1357,6 +1460,9 @@ func dbOperation(
 			logger.ProcLog.Errorf("PutSubscriberByID err: %+v", err)
 		}
 		for _, data := range subsData.SessionManagementSubscriptionData {
+			// WNC: escape DnnConfigurations keys ('.'/'_') so they are valid Mongo field
+			// names and match what UDR expects on read.
+			data.DnnConfigurations = escapeDnnConfigurations(data.DnnConfigurations)
 			smDataBsonM := toBsonM(data)
 			smDataBsonM["ueId"] = ueId
 			smDataBsonM["servingPlmnId"] = servingPlmnId
@@ -1578,6 +1684,9 @@ func PatchSubscriberByID(c *gin.Context) {
 		return
 	}
 	for _, data := range subsData.SessionManagementSubscriptionData {
+		// WNC: escape DnnConfigurations keys ('.'/'_') so they are valid Mongo field
+		// names and match what UDR expects on read.
+		data.DnnConfigurations = escapeDnnConfigurations(data.DnnConfigurations)
 		smDataBsonM := toBsonM(data)
 		smDataBsonM["ueId"] = supi
 		smDataBsonM["servingPlmnId"] = servingPlmnId
@@ -1975,6 +2084,8 @@ func GetProfile(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"cause": err.Error()})
 		return
 	}
+	// WNC: unescape DNN map keys read from MongoDB back to real DNNs.
+	pf = mapProfileDnnKeys(&pf, unescapeDnnConfigurations, UnescapeDnn)
 	c.JSON(http.StatusOK, pf)
 }
 
@@ -2107,7 +2218,10 @@ func dbProfileOperation(
 
 	// Insert data
 	if method == "post" || method == "put" {
-		profileBsonM := toBsonM(profile)
+		// WNC: escape DNN map keys (DnnConfigurations + SmPolicyDnnData) for Mongo storage
+		// on a copy, so the profile echoed back to the client keeps real DNNs.
+		stored := mapProfileDnnKeys(profile, escapeDnnConfigurations, EscapeDnn)
+		profileBsonM := toBsonM(&stored)
 		if _, err = mongoapi.RestfulAPIPost(profileDataColl, filter, profileBsonM); err != nil {
 			logger.ProcLog.Errorf("PostProfile err: %+v", err)
 		}

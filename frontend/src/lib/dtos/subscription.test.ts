@@ -64,8 +64,8 @@ const defaultSubscription = (): Subscription => ({
       dnnConfigurations: {
         internet: {
           pduSessionTypes: {
-            defaultSessionType: "IPV4",
-            allowedSessionTypes: ["IPV4"],
+            defaultSessionType: "IPV4V6",
+            allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"],
           },
           sscModes: {
             defaultSscMode: "SSC_MODE_1",
@@ -96,8 +96,8 @@ const defaultSubscription = (): Subscription => ({
       dnnConfigurations: {
         internet: {
           pduSessionTypes: {
-            defaultSessionType: "IPV4",
-            allowedSessionTypes: ["IPV4"],
+            defaultSessionType: "IPV4V6",
+            allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"],
           },
           sscModes: {
             defaultSscMode: "SSC_MODE_1",
@@ -269,11 +269,10 @@ describe("SubscriptionDTO", ({ extend }) => {
     };
 
     const subscriptionWithUpSecurityDTO: SubscriptionDTO = defaultSubscriptionDTO();
-    subscriptionWithUpSecurityDTO.SnssaiConfigurations[0].dnnConfigurations["internet"].upSecurity =
-      {
-        upIntegr: "1 Gbps",
-        upConfid: "2 Gbps",
-      };
+    subscriptionWithUpSecurityDTO.SnssaiConfigurations[0].dnnConfigurations[0].upSecurity = {
+      upIntegr: "1 Gbps",
+      upConfid: "2 Gbps",
+    };
 
     test("build", ({ expect }) => {
       const subscriptionBuilder = new SubscriptionMapperImpl(new FlowsMapperImpl());
@@ -288,6 +287,72 @@ describe("SubscriptionDTO", ({ extend }) => {
         JSON.parse(JSON.stringify(subscription)),
         JSON.parse(JSON.stringify(subscriptionWithUpSecurityDTO)),
       );
+    });
+  });
+
+  // WNC: DNNs containing dots or underscores must survive the map<->array conversion
+  // without collapsing (e.g. "fast.t-mobile.com" -> "fast") or losing characters.
+  describe("DNN names with dots and underscores (WNC)", () => {
+    test("round-trips dotted/underscore DNNs without mangling", () => {
+      const dto = defaultSubscriptionDTO();
+      dto.SnssaiConfigurations[0].dnnConfigurations[0].dnn = "fast.t-mobile.com";
+      dto.SnssaiConfigurations[1].dnnConfigurations[0].dnn = "v2x_ip";
+
+      const mapper = new SubscriptionMapperImpl(new FlowsMapperImpl());
+      const api = mapper.mapFromDto(dto);
+
+      // API record keys must be the real DNNs (no "fast" phantom, no lost "_").
+      assert.deepEqual(Object.keys(api.SessionManagementSubscriptionData[0].dnnConfigurations!), [
+        "fast.t-mobile.com",
+      ]);
+      assert.deepEqual(Object.keys(api.SessionManagementSubscriptionData[1].dnnConfigurations!), [
+        "v2x_ip",
+      ]);
+
+      // Round-trip back to the DTO preserves the names exactly.
+      const back = mapper.mapFromSubscription(api);
+      assert.equal(back.SnssaiConfigurations[0].dnnConfigurations[0].dnn, "fast.t-mobile.com");
+      assert.equal(back.SnssaiConfigurations[1].dnnConfigurations[0].dnn, "v2x_ip");
+    });
+  });
+
+  // WNC: the per-DNN PDU session type selector must expand to the right subscriber
+  // allowed-session-type set and round-trip back to the UI choice.
+  describe("PDU session type selector (WNC)", () => {
+    const mkMapper = () => new SubscriptionMapperImpl(new FlowsMapperImpl());
+
+    test("IPV6 -> IPv6-only subscription", () => {
+      const dto = defaultSubscriptionDTO();
+      dto.SnssaiConfigurations[0].dnnConfigurations[0].pduSessionType = "IPV6";
+      const api = mkMapper().mapFromDto(dto);
+      assert.deepEqual(api.SessionManagementSubscriptionData[0].dnnConfigurations!["internet"].pduSessionTypes, {
+        defaultSessionType: "IPV6",
+        allowedSessionTypes: ["IPV6"],
+      });
+      assert.equal(
+        mkMapper().mapFromSubscription(api).SnssaiConfigurations[0].dnnConfigurations[0].pduSessionType,
+        "IPV6",
+      );
+    });
+
+    test("IPV4 -> IPv4-only subscription", () => {
+      const dto = defaultSubscriptionDTO();
+      dto.SnssaiConfigurations[0].dnnConfigurations[0].pduSessionType = "IPV4";
+      const api = mkMapper().mapFromDto(dto);
+      assert.deepEqual(api.SessionManagementSubscriptionData[0].dnnConfigurations!["internet"].pduSessionTypes, {
+        defaultSessionType: "IPV4",
+        allowedSessionTypes: ["IPV4"],
+      });
+    });
+
+    test("IPV4V6 -> all types allowed", () => {
+      const dto = defaultSubscriptionDTO();
+      dto.SnssaiConfigurations[0].dnnConfigurations[0].pduSessionType = "IPV4V6";
+      const api = mkMapper().mapFromDto(dto);
+      assert.deepEqual(api.SessionManagementSubscriptionData[0].dnnConfigurations!["internet"].pduSessionTypes, {
+        defaultSessionType: "IPV4V6",
+        allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"],
+      });
     });
   });
 

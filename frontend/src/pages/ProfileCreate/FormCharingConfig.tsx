@@ -14,7 +14,8 @@ import { Controller } from "react-hook-form";
 
 interface FormCharginConfigProps {
   snssaiIndex: number;
-  dnn?: string;
+  // WNC: dnnConfigurations is now an array; dnnIndex is the array index used in RHF paths.
+  dnnIndex?: number;
   filterIndex?: number;
 }
 
@@ -98,12 +99,14 @@ function FormSliceChargingConfig({ snssaiIndex }: FormCharginConfigProps) {
   );
 }
 
-function FormFlowChargingConfig({ snssaiIndex, dnn, filterIndex }: FormCharginConfigProps) {
+function FormFlowChargingConfig({ snssaiIndex, dnnIndex, filterIndex }: FormCharginConfigProps) {
   const { register, validationErrors, watch, control } = useProfileForm();
 
-  if (dnn === undefined) {
-    throw new Error("dnn is undefined");
+  if (dnnIndex === undefined) {
+    throw new Error("dnnIndex is undefined");
   }
+  // WNC: alias so the RHF field paths below index the dnnConfigurations array by position.
+  const dnn = dnnIndex;
   if (filterIndex === undefined) {
     throw new Error("filterIndex is undefined");
   }
@@ -193,7 +196,7 @@ function FormFlowChargingConfig({ snssaiIndex, dnn, filterIndex }: FormCharginCo
 }
 
 export default function FormChargingConfig(props: FormCharginConfigProps) {
-  if (props.dnn === undefined) {
+  if (props.dnnIndex === undefined) {
     return <FormSliceChargingConfig {...props} />;
   }
 

@@ -43,8 +43,8 @@ const defaultProfile = (): Profile => ({
             dnnConfigurations: {
                 internet: {
                     pduSessionTypes: {
-                        defaultSessionType: "IPV4",
-                        allowedSessionTypes: ["IPV4"],
+                        defaultSessionType: "IPV4V6",
+                        allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"],
                     },
                     sscModes: {
                         defaultSscMode: "SSC_MODE_1",
@@ -75,8 +75,8 @@ const defaultProfile = (): Profile => ({
             dnnConfigurations: {
                 internet: {
                     pduSessionTypes: {
-                        defaultSessionType: "IPV4",
-                        allowedSessionTypes: ["IPV4"],
+                        defaultSessionType: "IPV4V6",
+                        allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"],
                     },
                     sscModes: {
                         defaultSscMode: "SSC_MODE_1",
@@ -246,7 +246,7 @@ describe("ProfileDTO", () => {
         };
 
         const profileWithUpSecurityDTO: ProfileDTO = defaultProfileDTO();
-        profileWithUpSecurityDTO.SnssaiConfigurations[0].dnnConfigurations["internet"].upSecurity = {
+        profileWithUpSecurityDTO.SnssaiConfigurations[0].dnnConfigurations[0].upSecurity = {
             upIntegr: "1 Gbps",
             upConfid: "2 Gbps",
         };
@@ -264,6 +264,30 @@ describe("ProfileDTO", () => {
                 JSON.parse(JSON.stringify(profile)),
                 JSON.parse(JSON.stringify(profileWithUpSecurityDTO)),
             );
+        });
+    });
+
+    // WNC: DNNs with dots/underscores must survive the map<->array conversion
+    // without collapsing (e.g. "fast.t-mobile.com" -> "fast") or losing characters.
+    describe("DNN names with dots and underscores (WNC)", () => {
+        test("round-trips dotted/underscore DNNs without mangling", () => {
+            const dto = defaultProfileDTO();
+            dto.SnssaiConfigurations[0].dnnConfigurations[0].dnn = "fast.t-mobile.com";
+            dto.SnssaiConfigurations[1].dnnConfigurations[0].dnn = "v2x_ip";
+
+            const mapper = new ProfileMapperImpl(new FlowsMapperImpl());
+            const api = mapper.mapFromDto(dto);
+
+            assert.deepEqual(Object.keys(api.SessionManagementSubscriptionData[0].dnnConfigurations!), [
+                "fast.t-mobile.com",
+            ]);
+            assert.deepEqual(Object.keys(api.SessionManagementSubscriptionData[1].dnnConfigurations!), [
+                "v2x_ip",
+            ]);
+
+            const back = mapper.mapFromProfile(api);
+            assert.equal(back.SnssaiConfigurations[0].dnnConfigurations[0].dnn, "fast.t-mobile.com");
+            assert.equal(back.SnssaiConfigurations[1].dnnConfigurations[0].dnn, "v2x_ip");
         });
     });
 

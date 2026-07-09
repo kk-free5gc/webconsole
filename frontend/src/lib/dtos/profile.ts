@@ -66,8 +66,42 @@ export const upSecurityDTOSchema = z.object({
     upConfid: z.string(),
 })
 
+// WNC: selectable PDU session type for a DNN (see subscription.ts for rationale).
+export const pduSessionTypeSchema = z.enum(["IPV4", "IPV6", "IPV4V6"]);
+type PduSessionTypeDTO = z.infer<typeof pduSessionTypeSchema>;
+
+// WNC: expand a single UI choice into the 3GPP default + allowed session-type set.
+function pduSessionTypesFromDto(t: PduSessionTypeDTO): {
+    defaultSessionType: string;
+    allowedSessionTypes: string[];
+} {
+    switch (t) {
+        case "IPV4":
+            return { defaultSessionType: "IPV4", allowedSessionTypes: ["IPV4"] };
+        case "IPV6":
+            return { defaultSessionType: "IPV6", allowedSessionTypes: ["IPV6"] };
+        case "IPV4V6":
+        default:
+            return { defaultSessionType: "IPV4V6", allowedSessionTypes: ["IPV4", "IPV6", "IPV4V6"] };
+    }
+}
+
+// WNC: collapse the subscriber's default session type back to the single UI choice.
+function pduSessionTypeFromModel(defaultSessionType: string | undefined): PduSessionTypeDTO {
+    switch (defaultSessionType) {
+        case "IPV4":
+            return "IPV4";
+        case "IPV6":
+            return "IPV6";
+        case "IPV4V6":
+        default:
+            return "IPV4V6";
+    }
+}
+
 interface DnnConfigurationDTO {
     default5qi: number;
+    pduSessionType: PduSessionTypeDTO;
     sessionAmbr: AmbrDTO;
     enableStaticIpv4Address: boolean;
     staticIpv4Address?: string;
@@ -77,6 +111,7 @@ interface DnnConfigurationDTO {
 
 export const dnnConfigurationDTOSchema = z.object({
     default5qi: z.number(),
+    pduSessionType: pduSessionTypeSchema,
     sessionAmbr: ambrDTOSchema,
     enableStaticIpv4Address: z.boolean(),
     staticIpv4Address: z.string().optional(),
@@ -84,12 +119,24 @@ export const dnnConfigurationDTOSchema = z.object({
     upSecurity: upSecurityDTOSchema.optional(),
 })
 
+// WNC: a DnnConfiguration DTO that carries its own DNN name, used as an array item.
+interface DnnConfigurationDTOWithName extends DnnConfigurationDTO {
+    dnn: string;
+}
+
+export const dnnConfigurationDTOWithNameSchema = dnnConfigurationDTOSchema.extend({
+    dnn: z.string(),
+})
+
 interface SnssaiConfigurationDTO {
     sst: number;
     sd: string;
     isDefault: boolean;
     chargingData: ChargingDataDTO;
-    dnnConfigurations: { [key: string]: DnnConfigurationDTO };
+    // WNC: dnnConfigurations is an ARRAY (each item carries its own `dnn`) rather than a
+    // map keyed by DNN, so the DNN name never enters react-hook-form field paths (RHF
+    // splits on '.'). Fixes DNNs like "fast.t-mobile.com" collapsing to "fast".
+    dnnConfigurations: DnnConfigurationDTOWithName[];
 }
 
 export const snssaiConfigurationDTOSchema = z.object({
@@ -97,7 +144,7 @@ export const snssaiConfigurationDTOSchema = z.object({
     sd: z.string(),
     isDefault: z.boolean(),
     chargingData: chargingDataDTOSchema,
-    dnnConfigurations: z.record(dnnConfigurationDTOSchema),
+    dnnConfigurations: z.array(dnnConfigurationDTOWithNameSchema),
 })
 
 interface ProfileDTO {
@@ -137,9 +184,9 @@ class FlowsMapperImpl implements FlowsMapper {
         return profile.SnssaiConfigurations.reduce(
             (acc, s) => {
                 const snssai = s.sst.toString().padStart(2, "0") + s.sd;
-                const dnns = Object.entries(s.dnnConfigurations).map(([dnn, dnnConfig]) => ({
+                const dnns = s.dnnConfigurations.map((dnnConfig) => ({
                     snssai: snssai,
-                    dnn: dnn,
+                    dnn: dnnConfig.dnn,
                     sliceCharingData: s.chargingData,
                     flowRules: dnnConfig.flowRules,
                 }));
@@ -239,8 +286,8 @@ class ProfileMapperImpl implements ProfileMapper {
                     profile.SnssaiConfigurations.map((s) => [
                         s.sst.toString().padStart(2, "0") + s.sd,
                         {
-                            dnnInfos: Object.keys(s.dnnConfigurations).map((dnn) => ({
-                                dnn: dnn,
+                            dnnInfos: s.dnnConfigurations.map((d) => ({
+                                dnn: d.dnn,
                             })),
                         },
                     ]),
@@ -256,7 +303,7 @@ class ProfileMapperImpl implements ProfileMapper {
                         {
                             snssai: this.buildNssai(s),
                             smPolicyDnnData: Object.fromEntries(
-                                Object.keys(s.dnnConfigurations).map((dnn) => [dnn, { dnn: dnn }]),
+                                s.dnnConfigurations.map((d) => [d.dnn, { dnn: d.dnn }]),
                             ),
                         },
                     ]),
@@ -280,11 +327,12 @@ class ProfileMapperImpl implements ProfileMapper {
                 sd: s.singleNssai.sd ?? "",
                 isDefault: this.snssaiIsDefault(s.singleNssai, profile),
                 chargingData: this.findSliceChargingData(s.singleNssai, profile),
-                dnnConfigurations: Object.fromEntries(
-                    Object.entries(s.dnnConfigurations ?? {}).map(([key, value]) => [
-                        key,
-                        {
+                dnnConfigurations: Object.entries(s.dnnConfigurations ?? {}).map(
+                    ([key, value]) =>
+                        ({
+                            dnn: key,
                             default5qi: value["5gQosProfile"]?.["5qi"] ?? DEFAULT_5QI,
+                            pduSessionType: pduSessionTypeFromModel(value.pduSessionTypes?.defaultSessionType),
                             sessionAmbr: {
                                 uplink: value.sessionAmbr?.uplink ?? "",
                                 downlink: value.sessionAmbr?.downlink ?? "",
@@ -292,8 +340,7 @@ class ProfileMapperImpl implements ProfileMapper {
                             enableStaticIpv4Address: value.staticIpAddress?.length !== 0,
                             flowRules: this.parseDnnFlowRules(s.singleNssai, key, profile),
                             upSecurity: value.upSecurity,
-                        } satisfies DnnConfigurationDTO,
-                    ]),
+                        }) satisfies DnnConfigurationDTOWithName,
                 ),
             })),
         }
@@ -367,20 +414,14 @@ class ProfileMapperImpl implements ProfileMapper {
         return {
             singleNssai: this.buildNssai(data),
             dnnConfigurations: Object.fromEntries(
-                Object.entries(data.dnnConfigurations).map(([key, value]) => [
-                    key,
-                    this.buildDnnConfiguration(value),
-                ]),
+                data.dnnConfigurations.map((d) => [d.dnn, this.buildDnnConfiguration(d)]),
             ),
         }
     }
 
     buildDnnConfiguration(data: DnnConfigurationDTO): DnnConfiguration {
         return {
-            pduSessionTypes: {
-                defaultSessionType: "IPV4",
-                allowedSessionTypes: ["IPV4"],
-            },
+            pduSessionTypes: pduSessionTypesFromDto(data.pduSessionType),
             sscModes: {
                 defaultSscMode: "SSC_MODE_1",
                 allowedSscModes: ["SSC_MODE_2", "SSC_MODE_3"],
@@ -428,8 +469,10 @@ export const defaultProfileDTO = (): ProfileDTO => ({
                 quota: "100000",
                 unitCost: "1",
             },
-            dnnConfigurations: {
-                internet: {
+            dnnConfigurations: [
+                {
+                    dnn: "internet",
+                    pduSessionType: "IPV4V6",
                     enableStaticIpv4Address: false,
                     default5qi: 9,
                     sessionAmbr: {
@@ -453,7 +496,7 @@ export const defaultProfileDTO = (): ProfileDTO => ({
                         },
                     ],
                 },
-            },
+            ],
         },
         {
             sst: 1,
@@ -464,8 +507,10 @@ export const defaultProfileDTO = (): ProfileDTO => ({
                 quota: "100000",
                 unitCost: "1",
             },
-            dnnConfigurations: {
-                internet: {
+            dnnConfigurations: [
+                {
+                    dnn: "internet",
+                    pduSessionType: "IPV4V6",
                     enableStaticIpv4Address: false,
                     default5qi: 8,
                     sessionAmbr: {
@@ -489,7 +534,7 @@ export const defaultProfileDTO = (): ProfileDTO => ({
                         },
                     ],
                 },
-            },
+            ],
         },
     ],
 })
@@ -503,11 +548,12 @@ export const defaultSnssaiConfiguration = (): SnssaiConfigurationDTO => ({
         quota: "100000",
         unitCost: "1",
     },
-    dnnConfigurations: { internet: defaultDnnConfig() },
+    dnnConfigurations: [{ dnn: "internet", ...defaultDnnConfig() }],
 });
 
 export const defaultDnnConfig = (): DnnConfigurationDTO => ({
     default5qi: DEFAULT_5QI,
+    pduSessionType: "IPV4V6",
     sessionAmbr: {
         uplink: "1000 Mbps",
         downlink: "1000 Mbps",
@@ -543,6 +589,7 @@ export {
     type FlowsDTO,
     type SnssaiConfigurationDTO,
     type DnnConfigurationDTO,
+    type DnnConfigurationDTOWithName,
     ProfileMapperImpl,
     FlowsMapperImpl,
 }

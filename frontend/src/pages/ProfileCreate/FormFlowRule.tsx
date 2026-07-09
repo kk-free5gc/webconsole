@@ -18,12 +18,15 @@ import { defaultFlowRule } from "../../lib/dtos/profile";
 
 interface FormFlowRuleProps {
   snssaiIndex: number;
-  dnn: string;
+  // WNC: dnnConfigurations is now an array; dnnIndex is the array index used in RHF paths.
+  dnnIndex: number;
   snssai: Nssai;
 }
 
-export default function FormFlowRule({ snssaiIndex, dnn, snssai }: FormFlowRuleProps) {
+export default function FormFlowRule({ snssaiIndex, dnnIndex, snssai }: FormFlowRuleProps) {
   const { register, validationErrors, control } = useProfileForm();
+  // WNC: alias so the RHF field paths below index the dnnConfigurations array by position.
+  const dnn = dnnIndex;
   const {
     fields: flowRules,
     append: appendFlowRule,
@@ -241,7 +244,7 @@ export default function FormFlowRule({ snssaiIndex, dnn, snssai }: FormFlowRuleP
                   </TableRow>
                 </TableBody>
               </Table>
-              <FormChargingConfig snssaiIndex={snssaiIndex} dnn={dnn} filterIndex={index} />
+              <FormChargingConfig snssaiIndex={snssaiIndex} dnnIndex={dnn} filterIndex={index} />
             </Card>
           </Box>
         </div>

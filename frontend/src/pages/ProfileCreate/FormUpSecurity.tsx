@@ -19,21 +19,22 @@ import { defaultUpSecurity } from "../../lib/dtos/profile";
 
 interface FormUpSecurityProps {
   sessionIndex: number;
-  dnnKey: string;
+  // WNC: dnnConfigurations is now an array; dnnIndex is the array index used in RHF paths.
+  dnnIndex: number;
 }
 
 function NoUpSecurity(props: FormUpSecurityProps) {
   const { watch, setValue } = useProfileForm();
 
   const dnnConfig = watch(
-    `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}`,
+    `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}`,
   );
 
   const onUpSecurity = () => {
     dnnConfig.upSecurity = defaultUpSecurity();
 
     setValue(
-      `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}`,
+      `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}`,
       dnnConfig,
     );
   };
@@ -59,7 +60,7 @@ export default function FormUpSecurity(props: FormUpSecurityProps) {
   const { register, validationErrors, watch, control, getValues, setValue } = useProfileForm();
 
   const dnnConfig = watch(
-    `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}`,
+    `SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}`,
   );
 
   if (!(dnnConfig.upSecurity !== undefined)) {
@@ -67,7 +68,7 @@ export default function FormUpSecurity(props: FormUpSecurityProps) {
   }
 
   const onUpSecurityDelete = () => {
-    setValue(`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}`, {
+    setValue(`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}`, {
       ...dnnConfig,
       upSecurity: undefined,
     });
@@ -103,7 +104,7 @@ export default function FormUpSecurity(props: FormUpSecurityProps) {
                     <InputLabel>Integrity of UP Security</InputLabel>
                     <Controller
                       control={control}
-                      name={`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}.upSecurity.upIntegr`}
+                      name={`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}.upSecurity.upIntegr`}
                       rules={{ required: true }}
                       render={(props) => (
                         <Select
@@ -132,7 +133,7 @@ export default function FormUpSecurity(props: FormUpSecurityProps) {
                     <InputLabel>Confidentiality of UP Security</InputLabel>
                     <Controller
                       control={control}
-                      name={`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnKey}.upSecurity.upConfid`}
+                      name={`SnssaiConfigurations.${props.sessionIndex}.dnnConfigurations.${props.dnnIndex}.upSecurity.upConfid`}
                       rules={{ required: true }}
                       render={(props) => (
                         <Select
